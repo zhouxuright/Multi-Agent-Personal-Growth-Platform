@@ -1,0 +1,24 @@
+# 统一换行策略。
+#
+# Windows 上 Git 默认 core.autocrlf=true：入库 LF、检出 CRLF。
+# 那样每次切分支 / reset 都会把工作区文件整体改写成 CRLF，
+# 编辑器里表现为「全部文件都改了」，diff 全是噪音。
+#
+# 这里显式钉成 eol=lf（入库与检出都是 LF），只有 .bat/.cmd 保留 CRLF——
+# cmd.exe 对 LF 换行的批处理在 goto/label 场景下会解析失败。
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件不做任何换行转换，否则会损坏
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pdf binary
+*.zip binary
