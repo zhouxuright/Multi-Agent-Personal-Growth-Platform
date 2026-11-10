@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 120
+src = ["."]
+
+[tool.ruff.lint]
+# 只开「真会出错」的规则：语法错、未定义名、未使用导入、行内低级的可疑写法。
+# 风格类（B008 的 Depends 默认参数、S110 的 try-except-pass 等）在 FastAPI 项目里
+# 是刻意用法，全开会淹没真正的问题。
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+# 让 `from ..models` / `from . import x` 正确归到第一方，否则 I001 会误报
+known-first-party = ["app"]

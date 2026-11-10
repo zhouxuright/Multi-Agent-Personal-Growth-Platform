@@ -1,0 +1,47 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+env/
+ENV/
+
+# ---- Node / 前端构建产物 ----
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# ---- 密钥与本地配置（模板 .env.example 必须进仓库） ----
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# ---- 日志与临时产物 ----
+*.log
+logs/
+tmp/
+*.tmp
+.shots/
+
+# ---- 编辑器 / 操作系统 ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 工具工作区（会话记忆与本地缓存，不进仓库） ----
+.workbuddy-ai/
