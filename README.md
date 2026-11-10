@@ -77,9 +77,21 @@
 
 - Python 3.10+
 - Node.js 18+
-- MySQL 已启动，账号 `root`，密码 `zhouxu`
+- MySQL 已启动
 
-### 1. 后端
+### 1. 配置
+
+```bash
+cd backend
+cp .env.example .env
+# 然后编辑 .env，至少填 DB_PASSWORD
+```
+
+`.env` 不进版本库（`.gitignore` 已排除），仓库里只有带注释的 `.env.example`。
+其余配置项——大模型 key、向量化服务、令牌密钥、是否强制登录——都有代码内默认值，
+按需取消注释即可。
+
+### 2. 后端
 
 ```bash
 cd backend
@@ -91,16 +103,15 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 首次启动会自动：
-1. 创建数据库 `growth_os`（若不存在需手动建，见下）
-2. 建表（11 张）
-3. 灌入一套真实感种子数据（4 个目标、13 个任务、5 个习惯 + 21 天打卡历史、3 篇日志、1 份复盘）
+1. 建表（25 张）+ 补齐多租户列与索引
+2. 灌入一套真实感种子数据（4 个目标、13 个任务、5 个习惯 + 21 天打卡历史、3 篇日志、1 份复盘）
 
 > 若数据库尚未创建：
 > ```sql
 > CREATE DATABASE growth_os CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 > ```
 
-### 2. 前端
+### 3. 前端
 
 ```bash
 cd frontend
@@ -108,7 +119,7 @@ npm install
 npm run dev
 ```
 
-### 3. 打开
+### 4. 打开
 
 - 应用：http://127.0.0.1:5173
 - 接口文档（Swagger）：http://127.0.0.1:8000/docs
@@ -864,7 +875,8 @@ score = importance × exp( -days / 90 × ln2 )   # 地板 0.35
 │   │   ├── purge_orphans.py        # 清孤儿行：user_id 指向已不存在的账号（dry-run 优先）
 │   │   └── load_test.py            # 并发压测 + 过滤器开销对照（只读）
 │   ├── requirements.txt
-│   └── .env
+│   ├── .env.example        # 配置模板（.env 已被 .gitignore 排除）
+│   └── pyproject.toml      # ruff 规则
 ├── frontend
 │   ├── public            # manifest / sw.js / 图标
 │   └── src
@@ -877,6 +889,8 @@ score = importance × exp( -days / 90 × ln2 )   # 地板 0.35
 │       ├── api.ts
 │       ├── types.ts
 │       └── App.tsx
+├── .gitignore              # 排除 .venv / node_modules / dist / .env / 缓存
+├── .gitattributes          # 统一 LF；.bat / .cmd 保留 CRLF
 ├── start.bat
 └── README.md
 ```
@@ -958,6 +972,8 @@ cd frontend && npm run build && npm run preview   # http://127.0.0.1:4173
 - [x] 多租户边界处理（调度器按用户跑 / 新用户初始化 / 备份隔离 / 注销软删除）——已落地，见第二十六章
 - [x] 登录 / 注册界面与强制鉴权开关——已落地，见第二十七章
 - [x] 多租户改造后的压测（接口 QPS / 过滤器单次开销）——已落地，见第二十七章
+- [x] 版本控制与配置管理（`.gitignore` / `.gitattributes` / `.env.example` / 首次提交）——已落地，见第二十八章
+- [ ] 容器化部署（Docker Compose + Nginx 反代 + HTTPS）——上线前的最后一道门槛
 - [ ] 多用户与团队看板（账号体系与数据隔离都已就绪）
 - [x] 条件触发的「组合条件」——已落地，见第十八章
 - [x] 决策日志的「事后回看」——已落地，见第十八章
@@ -3061,3 +3077,142 @@ python verify_p24.py   # 登录门禁 + 全站计数器，24 项断言
 界面部分另外做了无头浏览器巡检：强制模式下未登录会停在登录页（品牌、双 tab、
 邮箱密码、提交按钮齐全），令牌注入后进主界面、侧栏显示「界面探针 / ui_probe@example.com」、
 五个 Agent 的「已执行」全部归零。
+
+---
+
+## 二十八、工程底座：3.1 万行代码之前没有回滚点
+
+功能做了二十四轮，接口 157 个，验收脚本 23 个，代码 3.1 万行——但这个目录
+**从来没有版本控制**。`git rev-parse` 在项目目录里返回的是 `D:/`，那是另一个项目；
+本目录既没有 `.git`，也没有 `.gitignore`。
+
+这意味着：改错一行 `models.py`，没有 `git restore` 可用；想试一个激进的重构，
+只能先手动复制一份 `app/` 目录叫 `app.bak`。所有「回滚」都靠人的记忆和小心。
+
+这一章补的就是这个底座。它不产生任何功能，但它决定了后面每一步敢不敢迈。
+
+### A. 先看有什么不能进仓库
+
+`git add -A` 之前必须先有 `.gitignore`，否则第一次提交就会把 20 万个文件
+（`backend/.venv` 95M + `frontend/node_modules` 99M）连同 `.env` 里的明文 API Key
+一起写进历史。**历史一旦写进去，删文件不等于删记录**——`git rm` 只是再提交一次
+「我删了它」，旧提交里那份还在，`git log -p` 照样能翻出来。
+
+所以排除清单不是「顺手加的几行」，是提交前的硬门槛：
+
+```gitignore
+.venv/            # 95M
+node_modules/     # 99M
+dist/             # 构建产物，每次 build 都变
+__pycache__/      # 166 个目录
+.ruff_cache/
+.env              # 密钥
+.workbuddy-ai/    # 会话记忆，本地性质
+```
+
+加完之后 `git add -An | wc -l` 是 **179**，仓库体积 **1.3M**。
+这两个数字比任何说明都直观：从 200M 降到 1.3M，全是排除规则的功劳。
+
+同时保留 `!.env.example`——模板必须进仓库，否则别人 clone 下来不知道要配什么。
+
+### B. 顺手挖出的两个硬编码密码
+
+建版本控制有个副作用：**代码要给别人看了，你才开始用「别人会看到」的标准审视它。**
+两处立刻暴露：
+
+```python
+# backend/app/config.py  ——  改之前
+DB_PASSWORD: str = "zhouxu"
+```
+
+```markdown
+<!-- README.md 快速启动  ——  改之前 -->
+- MySQL 已启动，账号 `root`，密码 `zhouxu`
+```
+
+两处都改成走 `.env`：
+
+```python
+# 不在源码里写默认密码：代码要进版本库，密码不能跟着进去。
+DB_PASSWORD: str = ""
+```
+
+`DB_PASSWORD` 是唯一没有合理默认值的配置项——它清空之后，`.env` 缺失会直接
+连不上库（报错明确），而不是**悄悄用一个猜出来的密码连上了别人的库**。
+后者才是危险的：它让「配置错了」表现成「一切正常」。
+
+其余配置项都保留代码内默认值（大模型、向量化、令牌密钥、是否强制登录），
+因为它们的默认值是「关闭」，语义清楚。
+
+### C. `.gitattributes`：一个 Windows 专属的假改动
+
+第一次提交刷了 130 多条这样的警告：
+
+```text
+warning: in the working copy of 'backend/app/auth.py', LF will be replaced by CRLF
+```
+
+根因是 `core.autocrlf=true`（Git for Windows 安装时的默认选项）。它的规则是
+**入库 LF、检出 CRLF**。但工作区里现在全是 LF——于是下次切分支、`git reset --hard`、
+甚至只是 `git checkout .`，git 都会把每个文件重写成 CRLF，然后 `git status`
+显示「179 个文件全部已修改」，而 `git diff` 里一个字都没变。
+
+这种假改动最消耗信任：第一次遇到会以为搞坏了什么，第二次开始就习惯性忽略
+`git status` 的输出——而真正该看的东西就在里面。
+
+修法是显式钉住策略，让 `.gitattributes` 覆盖 `core.autocrlf`：
+
+```gitattributes
+* text=auto eol=lf      # 入库与检出都是 LF
+*.bat text eol=crlf     # 例外：cmd.exe 对 LF 的 goto/label 解析会失败
+*.png binary            # 二进制不做转换，否则损坏
+```
+
+### D. 提交与回滚：三条命令够用
+
+```bash
+git log --oneline --decorate     # 看历史
+git tag                          # 看版本点（当前 v1.0.0）
+git status                       # 改了什么
+
+git restore backend/app/models.py        # 撤销单个文件的未提交改动
+git restore .                            # 撤销全部未提交改动（危险，但可预期）
+git stash                                # 临时收起来，去做别的事
+git reset --hard v1.0.0                  # 回到上一个稳定点
+```
+
+`git reset --hard` 是这套东西存在的理由。没有它的时候，「想试个大的」
+这件事的成本是「先手动备份整个目录，试完再对比着恢复」——成本高到大多数时候
+就不试了。有它之后，成本是一次 commit。
+
+### E. 清理
+
+顺手清掉两样东西，它们都是调试期的化石：
+
+| 对象 | 内容 | 处理 |
+|---|---|---|
+| `a.json` / `b.json` / `r.json` / `t1.json` | curl 调试时的响应快照（1113~1579 字节） | 删除 |
+| `users` 表 id=32 | `verify_p20.py` 早期版本留下的停用测试账号（带 6 条触发规则） | 连数据一起删 |
+
+第二个值得说一下：它是因为 `verify_p20.py` 的清理逻辑当时只删 `users` 行、
+不删业务表，才留下的孤儿数据（见第二十六章 E）。脚本已经修好了，
+但**修脚本不会自动清理历史上已经产生的垃圾**——这就是 `purge_orphans.py` 存在的意义。
+清完之后 `purge_orphans.py` 报「没有孤儿行」。
+
+### 验证
+
+```bash
+git ls-files | wc -l                    # 179
+git ls-files | grep -cE "node_modules|\.venv|__pycache__"   # 0
+git ls-files --error-unmatch backend/.env    # 应该报错（未跟踪）
+du -sh .git                             # 1.3M
+```
+
+跑完之后回归照旧：冒烟 **207/207**、`verify_p20` **28/28**、`verify_p24` **24/24**。
+改 `config.py` 默认值不影响运行——`.env` 里的密码还在，服务重启后
+`/api/auth/status` 与 `/api/goals` 都正常返回 200。
+
+> 一个容易踩的坑：`D:/` 本身是个 git 仓库（另一个项目）。本项目在它下面
+> 单独 `git init` 之后，两者互不干扰，但**不要在 `D:/` 根目录执行 `git add .`**——
+> 那会把本项目当成一个嵌套仓库整体加进去（git 会警告 `adding embedded git repository`），
+> 而不是加它的文件。所有 git 命令都在本项目目录里执行。
