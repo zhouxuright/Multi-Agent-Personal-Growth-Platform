@@ -1,0 +1,11 @@
+# 构建上下文排除项。少传 95M 虚拟环境，也避免把 .env 打进镜像层。
+.venv
+venv
+__pycache__
+*.py[cod]
+.ruff_cache
+.pytest_cache
+.mypy_cache
+.env
+.env.*
+*.log

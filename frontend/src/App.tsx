@@ -266,7 +266,7 @@ export default function App() {
             <div className="card" style={{ borderColor: 'rgba(248,113,113,0.3)' }}>
               <div className="bold mb-8">⚠️ 无法连接后端</div>
               <div className="small muted mb-12">
-                {error} · 请确认 FastAPI 已在 127.0.0.1:8000 启动
+                {error} · 请确认后端服务已启动（本地开发看 127.0.0.1:8000，容器部署看 api 容器日志）
               </div>
               <button className="btn" onClick={load}>
                 重新连接

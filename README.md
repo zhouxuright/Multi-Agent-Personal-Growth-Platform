@@ -874,10 +874,13 @@ score = importance × exp( -days / 90 × ln2 )   # 地板 0.35
 │   │   ├── prune_test_data.py      # 清测试残留（默认 dry-run，--apply 才删）
 │   │   ├── purge_orphans.py        # 清孤儿行：user_id 指向已不存在的账号（dry-run 优先）
 │   │   └── load_test.py            # 并发压测 + 过滤器开销对照（只读）
+│   ├── Dockerfile          # python:3.12-slim，零系统包，单 worker
 │   ├── requirements.txt
 │   ├── .env.example        # 配置模板（.env 已被 .gitignore 排除）
 │   └── pyproject.toml      # ruff 规则
 ├── frontend
+│   ├── Dockerfile        # node 构建 → nginx 托管（多阶段）
+│   ├── nginx.conf        # 静态托管 + /api 反代 + SSE 不缓冲
 │   ├── public            # manifest / sw.js / 图标
 │   └── src
 │       ├── components    # Markdown / Toast / Sidebar / ChatPanel / ActionCard / PlanCard /
@@ -891,7 +894,9 @@ score = importance × exp( -days / 90 × ln2 )   # 地板 0.35
 │       └── App.tsx
 ├── .gitignore              # 排除 .venv / node_modules / dist / .env / 缓存
 ├── .gitattributes          # 统一 LF；.bat / .cmd 保留 CRLF
-├── start.bat
+├── .env.docker.example     # Docker 部署配置模板（根目录 .env 由此复制）
+├── docker-compose.yml      # web / api / db 三容器编排
+├── start.bat               # 本地开发一键启动
 └── README.md
 ```
 
@@ -973,7 +978,8 @@ cd frontend && npm run build && npm run preview   # http://127.0.0.1:4173
 - [x] 登录 / 注册界面与强制鉴权开关——已落地，见第二十七章
 - [x] 多租户改造后的压测（接口 QPS / 过滤器单次开销）——已落地，见第二十七章
 - [x] 版本控制与配置管理（`.gitignore` / `.gitattributes` / `.env.example` / 首次提交）——已落地，见第二十八章
-- [ ] 容器化部署（Docker Compose + Nginx 反代 + HTTPS）——上线前的最后一道门槛
+- [x] 容器化部署（Docker Compose + Nginx 反代）——已落地，见第二十九章
+- [ ] HTTPS（现在是 HTTP，对外必须套一层证书；反代 + certbot 即可）
 - [ ] 多用户与团队看板（账号体系与数据隔离都已就绪）
 - [x] 条件触发的「组合条件」——已落地，见第十八章
 - [x] 决策日志的「事后回看」——已落地，见第十八章
@@ -3216,3 +3222,260 @@ du -sh .git                             # 1.3M
 > 单独 `git init` 之后，两者互不干扰，但**不要在 `D:/` 根目录执行 `git add .`**——
 > 那会把本项目当成一个嵌套仓库整体加进去（git 会警告 `adding embedded git repository`），
 > 而不是加它的文件。所有 git 命令都在本项目目录里执行。
+
+---
+
+## 二十九、容器化：把「双击 start.bat」变成「一条命令」
+
+第二十八章之前，这个项目只能在自己的机器上跑：先装 Python、再装 Node、
+再装 MySQL、改 `.env`、双击 `start.bat`。换一台机器要重来一遍，
+而且每个人装出来的版本都不一样。
+
+容器化解决的就是这件事。目标很具体：**任何一台装了 Docker 的机器，
+`docker compose up -d` 之后浏览器就能打开**。
+
+### A. 三个容器，各管一件事
+
+```text
+浏览器
+  │  :8080
+  ▼
+┌─────────────────────────┐
+│ web   nginx:alpine      │  托管 dist/，反代 /api/
+└───────────┬─────────────┘
+            │ 内网 :8000
+            ▼
+┌─────────────────────────┐
+│ api   python:3.12-slim  │  uvicorn，单 worker
+└───────────┬─────────────┘
+            │ 内网 :3306
+            ▼
+┌─────────────────────────┐
+│ db    mysql:8.0         │  named volume 持久化
+└─────────────────────────┘
+```
+
+只有 `web` 映射端口到宿主机，`api` 和 `db` 都只在内网——少一个对外暴露的入口，
+就少一类需要防的攻击面。要调试时把 compose 里注释掉的那两行 `ports:` 放开即可。
+
+不塞进一个容器的原因很实际：静态资源、Python 运行时、数据库三者的更新节奏
+完全不同。合并之后，改一行前端 CSS 要重启整个数据库。
+
+### B. 五个必须做对的细节
+
+这五条都不是「最佳实践」，是**做错了会静默出错**的地方——不报错，只是行为不对。
+
+**1. 单 worker 是硬约束，不是保守选择**
+
+`lifespan` 里跑 `create_all` + 迁移 + 种子，调度器是进程内 `asyncio` task
+（每 5 分钟一轮）。`--workers 4` 意味着四份调度器同时扫同一批用户。
+
+它靠「是否已生成」做幂等，但两个进程同时判断「还没生成」就会都写一遍——
+用户收到两条一样的简报，而且没有任何报错。同理，四份 `create_all` 并发跑
+同一套 DDL，在 MySQL 上会撞元数据锁。
+
+要横向扩容，得先把调度器拆成独立进程或用分布式锁。在那之前，
+`--workers 1` 是唯一正确的值。
+
+**2. SSE 必须关掉 Nginx 缓冲**
+
+流式对话走 `/api/agents/{code}/chat/stream`。Nginx 默认会把上游响应攒满
+buffer 再一次性下发——于是 SSE 退化成「等 30 秒，然后所有字一起出现」。
+前端看起来像卡死了，后端日志里一切正常，两边都查不出问题。
+
+```nginx
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 3600s;
+gzip off;
+```
+
+`proxy_http_version 1.1` 和清空 `Connection` 是一对：HTTP/1.0 不支持长连接，
+而 keep-alive 的复用会让流式响应迟迟不结束。
+
+**3. 容器重启后 IP 会变**
+
+写 `proxy_pass http://api:8000;` 时，Nginx 在**启动时**解析一次域名并把 IP 缓存住。
+`docker compose up -d api` 重建容器换了 IP 之后，`web` 会一直 502——
+而报错页面只有一行 `502 Bad Gateway`，看不出是 DNS 的问题。
+
+改用变量形式强制每次连接重新解析：
+
+```nginx
+resolver 127.0.0.11 valid=10s ipv6=off;   # Docker 内置 DNS
+
+location /api/ {
+    set $api_upstream http://api:8000;
+    proxy_pass $api_upstream;
+}
+```
+
+**4. 时区：`TZ=CST-8` 而不是 `TZ=Asia/Shanghai`**
+
+这一条是被构建失败逼出来的。最初写的是标准做法：
+
+```dockerfile
+RUN apt-get update && apt-get install -y tzdata curl
+```
+
+在受限网络的机器上直接失败：
+
+```text
+Connection failed [IP: 198.18.0.151 80]
+```
+
+`198.18.0.0/15` 是代理软件常用的保留段，apt 连 Debian 源被拦在了这里。
+而 `slim` 镜像里没有 `/usr/share/zoneinfo`，所以 `TZ=Asia/Shanghai` 解析不了，
+`datetime.now()` 会退回 UTC——**「今天」直接差 8 小时，打卡日期算到昨天**。
+
+改用 POSIX 写法，glibc 内置规则，一个系统包都不用装：
+
+```dockerfile
+ENV TZ=CST-8    # UTC+8。符号是反的，POSIX 的 CST-8 表示「比 UTC 早 8 小时」
+```
+
+中国不用夏令时，UTC+8 固定，这个写法没有任何精度损失。
+健康检查同理，用 Python 自带的 `urllib` 替掉 `curl`：
+
+```dockerfile
+HEALTHCHECK CMD ["python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
+```
+
+**5. 生产不灌演示数据**
+
+新增 `SEED_DEMO_DATA` 开关，compose 里默认 `false`。
+
+原因不只是「新用户看到别人的目标很怪」，还有个更硬的问题：空库里没有用户，
+而 `ensure_builtin` 直接 `db.add(Trigger(...))` 靠 `before_flush` 补 `user_id`。
+没有归属上下文时它走数据库 `DEFAULT 1`——写出一批 `user_id=1` 的孤儿规则，
+而强制登录模式下 1 号用户根本不存在，这些规则永远没人能看见。
+
+所以 `main.py` 里加了条件：**有用户才补内置规则**。
+
+### C. 配置分两份
+
+| 文件 | 用途 | DB_HOST |
+|---|---|---|
+| `backend/.env` | 本地开发 | `127.0.0.1` |
+| 根目录 `.env` | Docker 部署 | 由 compose 注入成 `db` |
+
+分开是刻意的。混在一份里，早晚会有人在本地改了库地址、然后发现容器连不上，
+而两个文件长得一模一样。
+
+根目录 `.env` 从 `.env.docker.example` 复制，其中三个必填项做了硬校验：
+
+```yaml
+AUTH_SECRET: ${AUTH_SECRET:?请在根目录 .env 里设置 AUTH_SECRET}
+```
+
+`:?` 的意思是没有值就报错退出。实测缺这三项时 `docker compose config` 直接列出
+四条错误，而不是带着空密码启动、然后在连接数据库时才失败：
+
+```text
+error while interpolating services.api.environment.AUTH_SECRET:
+  required variable AUTH_SECRET is missing a value: 请在根目录 .env 里设置 AUTH_SECRET
+```
+
+### D. 常用命令
+
+```bash
+cp .env.docker.example .env     # 首次
+# 填 DB_PASSWORD / DB_ROOT_PASSWORD / AUTH_SECRET
+
+docker compose up -d            # 起
+docker compose ps               # 看健康状态
+docker compose logs -f api      # 跟日志
+docker compose down             # 停（数据卷保留）
+docker compose down -v          # 停并删除数据（不可恢复）
+
+docker compose exec db mysql -u root -p growth_os    # 进库
+```
+
+`docker compose down` 不会删 `mysql_data` 卷，这是刻意的：容器是一次性的，
+数据不是。要连数据一起删必须显式 `-v`。
+
+### E. 端到端验证
+
+三容器起来之后，从浏览器那一侧往下逐层验：
+
+| 检查项 | 结果 |
+|---|---|
+| `docker compose ps` | 三个都是 `healthy`，按 db → api → web 顺序启动 |
+| `GET /` | 200，1545B，`text/html` |
+| `GET /api/auth/status` | `{"required":true,"register_open":true}` |
+| `GET /api/goals`（无令牌） | **401** |
+| 注册 → 带令牌访问 | 200，新用户 `level=1 xp=0 目标数=0`（空基线） |
+| `GET /api/agents` | 5 个：planner / coach / guardian / banker / reviewer |
+| **SSE 流式** | 216 个事件，首事件 0.07s、末事件 3.79s、**跨度 3.72s** |
+| 数据库 | MySQL **8.0.46**，`utf8mb4` / `utf8mb4_unicode_ci`，`time_zone=+08:00` |
+| 容器时区 | 本地时间与 UTC 相差 **8.0 小时** |
+| SPA 兜底 | `/habits`、`/agents/planner`、`/some/deep/route` 全部 200 `text/html` |
+| 缓存策略 | `index.html` no-cache；`/assets/*` 一年 + immutable；`sw.js` no-store |
+| 数据持久化 | `down` + `up` 之后用户与 Agent 数原样保留，登录仍 200 |
+
+SSE 那一行值得单说。「跨度 3.72s」是判定标准：如果 Nginx 缓冲了，
+首事件和末事件会在同一时刻到达，跨度接近 0——看起来像「请求成功了」，
+实际是流式已经退化。这个数字是唯一能区分两者的证据。
+
+### F. 验证时挖出的一个真 bug
+
+第一轮跑完，`/api/agents/planner/chat/stream` 返回：
+
+```text
+event: error
+data: {"message": "Agent 不存在: planner"}
+```
+
+原因是 `SEED_DEMO_DATA=false` 时，我跳过了整个 `seed_if_empty()`——
+而它不只灌演示数据，**还负责创建 Agent 花名册**。花名册是系统必需数据：
+所有 Agent 接口都按 `code` 查这张表，缺了就直接 404。
+
+本地开发永远发现不了，因为本地库早就有那 5 条记录了。
+
+修法是把两件事拆开：
+
+```python
+def ensure_agents(db):        # 系统必需，任何环境都执行
+    existing = set(db.scalars(select(Agent.code)).all())
+    ...                       # 按 code 判重，可重复调用
+
+def seed_if_empty(db):        # 只有演示数据
+    if (db.scalar(select(func.count(User.id))) or 0) > 0:
+        return False          # 判据从 Agent 表换成 User 表
+```
+
+判据必须一起改。原来用 `Agent` 表非空判断「已初始化」，
+拆开之后如果先补花名册，`seed_if_empty` 就会认为库已初始化、永久跳过演示数据——
+而且不报错，只是「新库打开是空的」。
+
+修完重启，日志里出现 `[seed] 补齐 Agent 花名册 5 个`，五个 Agent 全部就位。
+
+### G. 两个环境坑
+
+**1. 8080 可能被别的服务占着**
+
+本机 8080 上跑着一个 Apache，`docker compose up` 不报错，
+但浏览器打开看到的是那个 Apache 的 404 页面——而 `docker compose ps` 显示
+`0.0.0.0:8080->80/tcp`，看起来一切正常。
+
+改 `.env` 里的 `WEB_PORT` 即可，不用动 compose 文件。
+
+**2. 大镜像在受限网络下拉不动**
+
+`mysql:8.0` 有 1.1GB。这台机器上第一次拉，配了三个加速器，跑了 35 分钟才完成；
+中途换过本地已有的 `mysql:5.7` 镜像先把编排逻辑验通（5.7 的数据目录与 8.0 不兼容，
+切回 8.0 时必须 `down -v` 重建卷）。
+
+所以 `db` 的镜像名做成了可覆盖的：
+
+```yaml
+image: ${MYSQL_IMAGE:-mysql:8.0}
+```
+
+拉不动时可以指向任意同构镜像（必须带 `docker-entrypoint.sh`，它才认 `MYSQL_*` 环境变量）：
+
+```bash
+MYSQL_IMAGE=registry.example.com/library/mysql:8.0 docker compose up -d
+```

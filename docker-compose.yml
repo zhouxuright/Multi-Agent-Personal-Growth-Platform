@@ -1,0 +1,103 @@
+# LifeOS 部署编排：web（Nginx + 静态包） / api（FastAPI） / db（MySQL）
+#
+# 变量从同目录的 .env 读取（见 .env.docker.example）。
+# 注意这和 backend/.env 是两份不同的文件：
+#   backend/.env   本地开发用（DB_HOST=127.0.0.1）
+#   根目录 .env    Docker 部署用（DB_HOST 由 compose 注入成 db）
+# 分开是刻意的——部署配置和开发配置混在一份里，早晚会有人在本地改了库地址
+# 然后发现容器连不上，而两边文件长得一模一样。
+
+name: lifeos
+
+services:
+  db:
+    # 镜像名可覆盖：受限网络下拉不动官方镜像时，换成本地已有的同构镜像即可。
+    #   MYSQL_IMAGE=registry.example.com/library/mysql:8.0 docker compose up -d
+    # 必须是带 docker-entrypoint.sh 的官方同构镜像，它才认 MYSQL_* 环境变量。
+    image: ${MYSQL_IMAGE:-mysql:8.0}
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # 容器默认 UTC，不钉住时区的话 DATE('now') 比北京时间晚 8 小时，
+      # 「今天」的打卡会被算到昨天
+      - --default-time-zone=+08:00
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?请在根目录 .env 里设置 DB_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-growth_os}
+      MYSQL_USER: ${DB_USER:-lifeos}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?请在根目录 .env 里设置 DB_PASSWORD}
+      TZ: Asia/Shanghai
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      # 用 mysqladmin ping 而不是 tcp 探测：端口通了不代表能登录，
+      # 而 api 启动时第一件事就是连库建表
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -u root -p"$$MYSQL_ROOT_PASSWORD" --silent
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    networks: [lifeos]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    # 需要在宿主机用客户端连库时再放开（默认不对外暴露 3306）
+    # ports:
+    #   - "127.0.0.1:3307:3306"
+
+  api:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_USER: ${DB_USER:-lifeos}
+      DB_PASSWORD: ${DB_PASSWORD:?}
+      DB_NAME: ${DB_NAME:-growth_os}
+
+      # 部署形态默认强制登录。想先不登录看看，改成 false 再 up。
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
+      AUTH_SECRET: ${AUTH_SECRET:?请在根目录 .env 里设置 AUTH_SECRET（见 .env.docker.example）}
+      TOKEN_TTL: ${TOKEN_TTL:-604800}
+
+      # 生产不灌演示数据：新用户注册完看到别人的目标和习惯，比空白更糟
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      TZ: Asia/Shanghai
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [lifeos]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    # 只在内网给 web 用；要直接调接口时临时放开
+    # ports:
+    #   - "127.0.0.1:8000:8000"
+
+  web:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [lifeos]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  mysql_data:
+
+networks:
+  lifeos:

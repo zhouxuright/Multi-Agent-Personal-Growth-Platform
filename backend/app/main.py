@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 
 from .agents import llm
 from .agents.decision import backfill as decision_backfill
@@ -14,6 +15,7 @@ from .auth import bearer_token, verify_token
 from .config import settings
 from .database import Base, SessionLocal, engine
 from .migrate import ensure_columns, ensure_indexes
+from .models import User
 from .routers import (
     agents,
     automations,
@@ -45,7 +47,7 @@ from .routers import (
     users,
 )
 from .routers import auth as auth_api
-from .seed import seed_if_empty
+from .seed import ensure_agents, seed_if_empty
 from .tenancy import reset_current_user, set_current_user
 
 
@@ -61,15 +63,25 @@ async def lifespan(app: FastAPI):
     if added_idx:
         print(f"[migrate] 新增索引：{', '.join(added_idx)}")
     with SessionLocal() as db:
-        seed_if_empty(db)
-        # 条件触发的内置规则：老库也会补齐，按名字判重不覆盖用户改过的
-        added = ensure_builtin(db)
-        if added:
-            print(f"[seed] 新增内置触发规则 {added} 条")
-        # 事后回看是后加的功能，老决策没有回看时间，补一下才有「待回看」可看
-        filled = decision_backfill(db)
-        if filled:
-            print(f"[migrate] 补记回看时间 {filled} 条")
+        # Agent 花名册是系统必需数据（所有 Agent 接口按 code 查它），
+        # 和演示数据无关，任何环境都要补齐
+        added_agents = ensure_agents(db)
+        if added_agents:
+            print(f"[seed] 补齐 Agent 花名册 {added_agents} 个")
+        if settings.SEED_DEMO_DATA:
+            seed_if_empty(db)
+        # 有用户才补内置规则。空库（生产首次部署）时没有归属上下文，
+        # 靠数据库 DEFAULT 1 兜底会写出一批 user_id=1 的孤儿行——
+        # 而 1 号用户在强制登录模式下根本不存在，这些规则永远没人能看见。
+        if db.scalar(select(func.count()).select_from(User)):
+            # 条件触发的内置规则：老库也会补齐，按名字判重不覆盖用户改过的
+            added = ensure_builtin(db)
+            if added:
+                print(f"[seed] 新增内置触发规则 {added} 条")
+            # 事后回看是后加的功能，老决策没有回看时间，补一下才有「待回看」可看
+            filled = decision_backfill(db)
+            if filled:
+                print(f"[migrate] 补记回看时间 {filled} 条")
     task = asyncio.create_task(run_scheduler())
     try:
         yield

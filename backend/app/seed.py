@@ -81,23 +81,20 @@ JOURNAL_SEEDS = [
 ]
 
 
-def seed_if_empty(db: Session) -> bool:
-    if (db.scalar(select(func.count(Agent.id))) or 0) > 0:
-        return False
+def ensure_agents(db: Session) -> int:
+    """补齐 Agent 花名册。
 
-    # 1. 用户
-    user = User(
-        id=1,
-        name="探索者",
-        motto="把生活当成一个可迭代的系统",
-        avatar="🧑‍🚀",
-        xp=0,
-        level=1,
-    )
-    db.add(user)
+    这不是演示数据，是**系统必需数据**：所有 Agent 接口都按 code 查这张表，
+    缺了就直接 404「Agent 不存在: planner」。所以它和 SEED_DEMO_DATA 无关，
+    任何环境都要执行。
 
-    # 2. Agent 花名册
+    按 code 判重，可重复调用；将来加了新 Agent 也会在这里自动补上。
+    """
+    existing = set(db.scalars(select(Agent.code)).all())
+    added = 0
     for spec in AGENT_SPECS:
+        if spec["code"] in existing:
+            continue
         db.add(
             Agent(
                 code=spec["code"],
@@ -112,9 +109,32 @@ def seed_if_empty(db: Session) -> bool:
                 total_runs=0,
             )
         )
+        added += 1
+    if added:
+        db.commit()
+    return added
+
+
+def seed_if_empty(db: Session) -> bool:
+    # 判据用 User 表而不是 Agent 表：Agent 现在由 ensure_agents 独立负责，
+    # 继续拿它当判据的话，先补花名册就会让演示数据被永久跳过——
+    # 而且不报错，只是「新库打开是空的」。
+    if (db.scalar(select(func.count(User.id))) or 0) > 0:
+        return False
+
+    # 1. 用户
+    user = User(
+        id=1,
+        name="探索者",
+        motto="把生活当成一个可迭代的系统",
+        avatar="🧑‍🚀",
+        xp=0,
+        level=1,
+    )
+    db.add(user)
     db.commit()
 
-    # 3. 目标
+    # 2. 目标
     goals: list[Goal] = []
     for title, domain, desc, progress, days in GOAL_SEEDS:
         g = Goal(
