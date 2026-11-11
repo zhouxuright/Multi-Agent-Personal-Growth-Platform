@@ -3479,3 +3479,81 @@ image: ${MYSQL_IMAGE:-mysql:8.0}
 ```bash
 MYSQL_IMAGE=registry.example.com/library/mysql:8.0 docker compose up -d
 ```
+
+### H. 沙盘推演的 500：一个错误被吞掉的完整链路
+
+部署完之后点「沙盘推演」，前端只显示一句：
+
+```text
+沙盘推演响应解析失败 (500)
+```
+
+这句话没有任何信息量——既不知道哪个接口，也不知道什么错。它来自
+`api.ts` 的 `JSON.parse` 失败分支，意味着**后端返回的不是 JSON**。
+
+翻服务端日志才看到真相：
+
+```text
+File "/app/app/agents/simulate.py", line 222, in project
+    now_xp = int(user.xp + base["xp_per_day"] * horizon)
+TypeError: unsupported operand type(s) for +: 'NoneType' and 'float'
+```
+
+一个 bug 被两层掩盖，两个都要修。
+
+**第一层：`xp` 是 None**
+
+```python
+user = db.get(User, 1) or User(id=1)      # 旧代码
+```
+
+两个问题叠在一起：
+
+- 空库里没有 1 号用户，`db.get` 返回 `None`，于是走 `User(id=1)`——
+  这是个**没落库的临时对象**。`mapped_column(Integer, default=0)` 里的
+  `default` 是 INSERT 时生效的，Python 对象刚构造出来时 `xp` 还是 `None`
+- 就算它有值，也**硬编码了 1 号用户**。多租户改造之后，所有人算出来的
+  都是 1 号的 XP
+
+项目里本来就有正确的取法 `stats.get_user()`（按上下文取，用户不存在时
+`add + commit + refresh` 之后再返回），只是这里自己写了一套。
+
+**第二层：500 返回的是纯文本**
+
+Starlette 的 `ServerErrorMiddleware` 对未捕获异常返回 `Internal Server Error`
+纯文本。前端 `JSON.parse` 直接抛错，走到「响应解析失败」那个分支——
+真实的 `TypeError` 在传递过程中被完全丢弃。
+
+加一个全局兜底：
+
+```python
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    logger.exception("未处理异常 %s %s", request.method, request.url.path)
+    return JSONResponse(
+        {"success": False, "code": 500, "message": f"服务器内部错误：{type(exc).__name__}"},
+        status_code=500,
+    )
+```
+
+返回**异常类型名**而不是堆栈：类型名足够定位方向（TypeError / KeyError /
+IntegrityError），堆栈只进日志。把堆栈返回给前端等于把代码结构送出去。
+
+前端同步改成 `payload?.detail || payload?.message || ...`，
+让兜底处理器返回的 `message` 能被显示出来。
+
+修完之后同一个请求：
+
+```text
+修复前  POST /api/simulate/run   500  text/plain  "Internal Server Error"
+修复后  POST /api/simulate/run   200  application/json
+```
+
+顺手做了一件本该早做的事：拿 OpenAPI 规格把**所有无路径参数的 GET 接口**
+在空库 + 新用户下扫了一遍——**59 个接口，0 个 5xx**。只有 `simulate`
+自己写了那套取用户的逻辑，所以也只有它中招。
+
+> 这类 bug 的共同点：**本地永远复现不了**。本地库有 1 号用户，
+> `db.get(User, 1)` 一直返回真对象，`xp` 一直有值。
+> 只有在一个真正空的库上启动，它才会露出来——这也是容器化最大的收获，
+> 它逼你走一遍「新用户第一次打开」的完整路径。

@@ -1,5 +1,6 @@
 """LifeOS 后端入口。"""
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -49,6 +50,8 @@ from .routers import (
 from .routers import auth as auth_api
 from .seed import ensure_agents, seed_if_empty
 from .tenancy import reset_current_user, set_current_user
+
+logger = logging.getLogger("lifeos")
 
 
 @asynccontextmanager
@@ -103,6 +106,28 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    """未捕获异常统一返回 JSON。
+
+    不加这一层的话，Starlette 会返回纯文本 `Internal Server Error`，
+    前端 `JSON.parse` 失败，用户看到的是「响应解析失败 (500)」——
+    真实错误在传递过程中被完全吃掉，只能去翻服务端日志。
+
+    返回异常类型名而不是完整堆栈：类型名足够定位方向（TypeError / KeyError /
+    IntegrityError），堆栈只写进日志。把堆栈返回给前端等于把代码结构送出去。
+    """
+    logger.exception("未处理异常 %s %s", request.method, request.url.path)
+    return JSONResponse(
+        {
+            "success": False,
+            "code": 500,
+            "message": f"服务器内部错误：{type(exc).__name__}",
+        },
+        status_code=500,
+    )
 
 
 @app.middleware("http")

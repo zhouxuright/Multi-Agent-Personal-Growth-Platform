@@ -26,9 +26,9 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Goal, Habit, HabitLog, Journal, Task, User
+from ..models import Goal, Habit, HabitLog, Journal, Task
 from .registry import DOMAIN_COLORS, DOMAIN_LABELS
-from .stats import level_info, radar_scores
+from .stats import get_user, level_info, radar_scores
 
 WINDOW_DAYS = 28
 DOMAINS = ("knowledge", "health", "efficiency", "finance", "mind")
@@ -204,7 +204,12 @@ def project(db: Session, assumptions: dict) -> dict:
 
     base = rates(db)
     comp = _completion(db)
-    user = db.get(User, 1) or User(id=1)
+    # 必须走 get_user：它按上下文取当前用户，并在用户不存在时落库后再返回。
+    # 早先这里写的是 `db.get(User, 1) or User(id=1)`，有两个问题——
+    # 一是硬编码 1 号（多租户之后所有人算出来的 XP 都是 1 号的）；
+    # 二是 `User(id=1)` 只是个没落库的临时对象，`xp` 的 `default=0` 要等到
+    # flush 才生效，所以空库下它是 None，下一行 `user.xp + ...` 直接 TypeError。
+    user = get_user(db)
     current_radar = {r["domain"]: r["score"] for r in radar_scores(db)}
 
     # 「多花时间」折算成「多做任务」：30 分钟 ≈ 1 个任务。

@@ -137,7 +137,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         /* 非浏览器环境（脚本里 import 本模块）没有 window */
       }
     }
-    throw new Error(payload?.detail || `请求失败 (${res.status})`)
+    // detail 是 FastAPI 的 HTTPException，message 是我们自己兜底处理器返回的
+    throw new Error(payload?.detail || payload?.message || `请求失败 (${res.status})`)
   }
   return payload.data as T
 }
