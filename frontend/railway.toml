@@ -1,0 +1,9 @@
+# Railway 服务配置：强制用 Dockerfile 构建（需要 nginx 反代 /api）
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

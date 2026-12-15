@@ -29,7 +29,8 @@ COPY --from=build /app/dist /usr/share/nginx/html
 # nginx 官方镜像的 entrypoint 会用 envsubst 把 templates 下的 *.template 渲染成
 # /etc/nginx/conf.d/*.conf。默认值对应 Docker Compose 的容器网络；
 # Fly.io 在 fly.toml 的 [env] 里覆盖成内网地址与 6PN DNS。
-ENV RESOLVER="127.0.0.11 valid=10s ipv6=off" \
+ENV PORT=80 \
+    RESOLVER="127.0.0.11 valid=10s ipv6=off" \
     API_UPSTREAM="http://api:8000"
 
 EXPOSE 80

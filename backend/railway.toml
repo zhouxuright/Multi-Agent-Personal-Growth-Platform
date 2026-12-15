@@ -1,0 +1,9 @@
+# Railway 服务配置：强制用 Dockerfile 构建（Railpack 自动检测会误判入口）
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/api/health"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
