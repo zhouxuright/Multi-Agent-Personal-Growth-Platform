@@ -1,0 +1,27 @@
+# LifeOS Web —— Fly.io（Nginx 静态托管 + /api 反代）
+#
+# 唯一分配公网 IP 的 app。Fly 自动给 *.fly.dev 签发 TLS 证书，
+# 但要让 IPv4 用户也能访问，需要额外分配 IPv4（$2/月）：
+#   fly ips allocate-v4 --app zhouxuright-lifeos-web
+app = "zhouxuright-lifeos-web"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Fly 6PN 内网 DNS 是 fdaa::3；上游是 api 的内网域名。
+  # nginx 用变量形式的 proxy_pass，每次连接重新解析，api 换机器不会 502。
+  API_UPSTREAM = "http://zhouxuright-lifeos-api.internal:8000"
+  RESOLVER = "[fdaa::3]:53 valid=10s ipv6=on"
+
+[http_service]
+  internal_port = 80
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

@@ -1,0 +1,46 @@
+# LifeOS 数据库 —— Fly.io 上自建 MySQL 8（单实例 + volume）
+#
+# 不分配公网 IP：只有同一组织内的 api 机器能通过 6PN 内网访问
+# `zhouxuright-lifeos-db.internal:3306`。
+#
+# 部署前必须先建 volume，否则容器里的 /var/lib/mysql 是临时的，
+# 机器一重建数据就没了：
+#   fly volumes create mysql_data --app zhouxuright-lifeos-db --region nrt --size 1
+#
+# 密码走 secrets，不进仓库：
+#   fly secrets set --app zhouxuright-lifeos-db \
+#     MYSQL_ROOT_PASSWORD=... MYSQL_PASSWORD=... --stage
+app = "zhouxuright-lifeos-db"
+primary_region = "nrt"
+
+[build]
+  image = "mysql:8.0"
+
+[env]
+  MYSQL_DATABASE = "growth_os"
+  MYSQL_USER = "lifeos"
+  TZ = "Asia/Shanghai"
+
+[[mounts]]
+  source = "mysql_data"
+  destination = "/var/lib/mysql"
+
+# 覆盖镜像默认 CMD，带上与 docker-compose 一致的字符集/时区参数。
+# 注意这不会绕过 ENTRYPOINT（docker-entrypoint.sh 仍会初始化库和用户），
+# 只是把 mysqld 的启动参数换掉。
+[processes]
+  app = "mysqld --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --default-time-zone=+08:00"
+
+# 只做 TCP 健康检查，不映射公网端口。
+[[services]]
+  internal_port = 3306
+  protocol = "tcp"
+
+  [[services.tcp_checks]]
+    interval = 10000
+    timeout = 2000
+    grace_period = "40s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

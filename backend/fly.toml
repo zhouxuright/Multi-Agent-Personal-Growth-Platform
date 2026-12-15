@@ -1,0 +1,37 @@
+# LifeOS API —— Fly.io
+#
+# 只走 6PN 内网（不分配公网 IP），由 web 的 nginx 反代进来。
+# 单 worker 是硬约束：调度器是进程内 asyncio task，多 worker 会跑多份。
+#
+# secrets（不进仓库）：
+#   fly secrets set --app zhouxuright-lifeos-api \
+#     DB_PASSWORD=... AUTH_SECRET=... LLM_API_KEY=... --stage
+app = "zhouxuright-lifeos-api"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Fly 6PN 内网域名：<app>.internal
+  DB_HOST = "zhouxuright-lifeos-db.internal"
+  DB_PORT = "3306"
+  DB_USER = "lifeos"
+  DB_NAME = "growth_os"
+  AUTH_REQUIRED = "true"
+  SEED_DEMO_DATA = "false"
+  TOKEN_TTL = "604800"
+  LLM_BASE_URL = "https://api.deepseek.com/v1"
+  LLM_MODEL = "deepseek-chat"
+
+# 调度器每 5 分钟一轮，机器不能停
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
