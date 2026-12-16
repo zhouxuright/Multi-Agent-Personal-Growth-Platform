@@ -38,11 +38,19 @@ class Settings(BaseSettings):
 
     # RAG 向量化。留空则用本地特征哈希向量（零依赖、可复现，但只有字面邻近）；
     # 填了任何 OpenAI 兼容的 /embeddings 服务（云端或本地 ollama）就切换成真语义向量。
+    # 目标模型：智源 BGE-M3（1024 维），例如魔搭 ModelScope：
+    #   EMBEDDING_BASE_URL=https://api-inference.modelscope.cn/v1
+    #   EMBEDDING_MODEL=BAAI/bge-m3
     # 注意：换 provider 或换维度后必须在知识库里「重建索引」，旧向量与新向量不可比。
     EMBEDDING_BASE_URL: str = ""
     EMBEDDING_API_KEY: str = ""
     EMBEDDING_MODEL: str = ""
-    EMBEDDING_DIM: int = 384
+    # 0 = 自动：OpenAI 兼容接口以模型首次返回的维度为准（BGE-M3 是 1024）；
+    # 本地哈希向量用 384。填错也不会坏，实际维度会覆盖它。
+    EMBEDDING_DIM: int = 0
+    # 单次请求最多送多少段文本。云端 embeddings 通常有批量上限，分批避免 400。
+    EMBEDDING_BATCH_SIZE: int = 16
+    EMBEDDING_TIMEOUT: float = 60.0
 
     # RAG 检索默认参数
     RAG_CHUNK_SIZE: int = 420

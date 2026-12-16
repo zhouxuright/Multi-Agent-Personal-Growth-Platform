@@ -994,7 +994,7 @@ cd frontend && npm run build && npm run preview   # http://127.0.0.1:4173
 - [x] Agent 自我反思与经验回滚——已落地，见第十九章
 - [ ] 记忆槽位扩展（现在只有居住地 / 起床 / 睡觉 / 职业四个单值属性）
 - [x] 检索升级到向量召回——已落地，见第二十章（哈希向量 + BM25 双路，可切真 embeddings）
-- [ ] 接真语义 embedding（现在默认哈希向量，只捕捉字面邻近；填 `EMBEDDING_BASE_URL` 即切换）
+- [x] 接真语义 embedding——已落地，BGE-M3（1024 维，硅基流动）已接入并重建索引；本地开发与 Railway 线上均生效
 - [ ] ANN 索引（现在是全量暴力点积，几千块以内够用，上万块要换 HNSW / IVF）
 - [ ] cross-encoder 重排（现在是六维特征打分，模型级重排精度更高但需要额外推理服务）
 - [ ] 反思的跨 Agent 共享：一个 Agent 学到的经验要不要给同类 Agent 用
@@ -1882,6 +1882,13 @@ vec[h % dim] += 1.0 if (h >> 8) & 1 else -1.0
 带符号（而不是 `+= 1`）是为了让哈希碰撞相互抵消而不是单调累加——不带符号时所有向量都偏向同一个方向，余弦相似度全部趋近 1，等于没有区分度。
 
 配了 `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` 就自动切到 OpenAI 兼容语义向量。
+当前接入的是**智源 BGE-M3**（1024 维，经硅基流动 OpenAI 兼容端点 `https://api.siliconflow.cn/v1`，
+模型名 `BAAI/bge-m3`）。三个适配细节：
+
+- **分批请求**：`EMBEDDING_BATCH_SIZE`（默认 16）把长文档的块拆成多批，避免云端单次 `input` 条数上限；
+- **维度自适应**：`EMBEDDING_DIM=0` 表示以模型实际返回为准，填错也不会让全部块判成「待重建」；
+- **重试**：429 / 5xx / 超时退避重试两次，仍失败就抛错，不写入半截向量。
+
 `describe()` 会如实告诉用户当前是哪种：
 
 ```text
