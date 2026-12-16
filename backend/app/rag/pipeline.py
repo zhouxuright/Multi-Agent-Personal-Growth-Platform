@@ -71,13 +71,14 @@ def _is_evidence(c: dict, semantic: bool) -> bool:
     混进了前 4 条——它们和这个问题毫无关系，只是因为「都用了中文」。
 
     所以判据是：**至少有一个字面信号**（字面覆盖 / BM25 / 标题命中），
-    或者向量分高到不可能是背景噪声。接了真语义向量之后门槛要调高，
-    因为语义向量的分数分布整体更高，0.25 拦不住任何东西。
+    或者向量分高到不可能是背景噪声。接了真语义向量（BGE-M3）之后门槛要调高，
+    因为语义向量的分数分布整体更高：实测无关中文笔记的 cosine 落在 0.50~0.54，
+    0.5 拦不住；0.55 能把它们挡在引用区外，同时保留相关块（≥0.6）。
     """
     f = c.get("features") or {}
     if f.get("cover", 0) > 0 or f.get("bm25", 0) > 0 or f.get("title", 0) > 0:
         return True
-    return f.get("vec", 0) >= (0.5 if semantic else 0.25)
+    return f.get("vec", 0) >= (0.55 if semantic else 0.25)
 
 
 def trace(db: Session, query: str, use_llm_rerank: bool = False, limit: int | None = None) -> dict:
